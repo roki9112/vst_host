@@ -1,0 +1,38 @@
+name: Windows build
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get VST2 SDK headers
+        run: git clone --depth 1 https://github.com/R-Tur/VST_SDK_2.4.git vst2sdk
+
+      - name: Configure
+        run: cmake -B build -A x64 -DVST2_SDK_PATH="${{ github.workspace }}/vst2sdk"
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Upload exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: VstHost-Windows
+          path: build/VstHost_artefacts/Release/*.exe
+
+      - name: Smoke test (elindul-e?)
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem "build/VstHost_artefacts/Release/*.exe" | Select-Object -First 1
+          Write-Host "Exe: $($exe.FullName)"
+          $p = Start-Process -FilePath $exe.FullName -PassThru
+          Start-Sleep -Seconds 20
+          if ($p.HasExited) { Write-Host "!!! KILEPETT, exit code: $($p.ExitCode)" }
+          else { Write-Host "=== FUT, OK ==="; Stop-Process -Id $p.Id -Force }
+          Write-Host "----- VstHost.log -----"
+          Get-Content (Join-Path $exe.DirectoryName "VstHost.log") -ErrorAction SilentlyContinue

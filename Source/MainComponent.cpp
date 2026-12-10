@@ -40,10 +40,17 @@ MainComponent::MainComponent()
     auto* settings = appProperties.getUserSettings();
 
     juce::addDefaultFormatsToManager (formatManager);
+    juce::Logger::writeToLog ("Plugin formatumok: " + juce::String (formatManager.getNumFormats()));
 
     // Audio eszköz (ASIO is, ha Windows-on elérhető) — mentett beállítás visszaállítása
     auto savedAudio = settings->getXmlValue ("audioDeviceState");
-    deviceManager.initialise (2, 2, savedAudio.get(), true);
+    juce::Logger::writeToLog ("Audio eszkoz megnyitasa...");
+    auto audioError = deviceManager.initialise (2, 2, savedAudio.get(), true);
+    juce::Logger::writeToLog ("Audio eszkoz: " + (audioError.isEmpty() ? juce::String ("OK") : audioError)
+                              + (deviceManager.getCurrentAudioDevice() != nullptr
+                                     ? " (" + deviceManager.getCurrentAudioDevice()->getTypeName() + ": "
+                                         + deviceManager.getCurrentAudioDevice()->getName() + ")"
+                                     : juce::String (" (nincs eszkoz)")));
 
     if (auto pl = settings->getXmlValue ("pluginList"))
         knownPlugins.recreateFromXml (*pl);
@@ -82,6 +89,7 @@ MainComponent::MainComponent()
     statusLabel.setColour (juce::Label::textColourId, juce::Colours::grey);
 
     // --- Fülek
+    juce::Logger::writeToLog ("Fulek letrehozasa...");
     deviceSelector = std::make_unique<juce::AudioDeviceSelectorComponent> (deviceManager, 0, 64, 0, 64,
                                                                            true,   // MIDI bemenetek
                                                                            false,
@@ -108,7 +116,10 @@ MainComponent::MainComponent()
 
     // Utolsó session automatikus visszaállítása
     if (auto last = settings->getXmlValue ("lastSession"))
+    {
+        juce::Logger::writeToLog ("Elozo session visszaallitasa...");
         restoreSession (*last);
+    }
 
     setSize (1000, 760);
     startTimerHz (30);
@@ -179,6 +190,7 @@ void MainComponent::loadPlugin (const juce::PluginDescription& desc, std::functi
     closeEditor();
     statusLabel.setText (hu ("Betöltés: ") + desc.name + "...", juce::dontSendNotification);
 
+    juce::Logger::writeToLog ("Plugin betoltese: " + desc.fileOrIdentifier);
     juce::Component::SafePointer<MainComponent> safeThis (this);
     formatManager.createPluginInstanceAsync (desc, engine->getSampleRate(), engine->getBlockSize(),
         [safeThis, desc, onDone] (std::unique_ptr<juce::AudioPluginInstance> instance, const juce::String& error)
