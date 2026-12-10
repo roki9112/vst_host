@@ -24,3 +24,15 @@ jobs:
         with:
           name: VstHost-Windows
           path: build/VstHost_artefacts/Release/*.exe
+
+      - name: Smoke test (elindul-e?)
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem "build/VstHost_artefacts/Release/*.exe" | Select-Object -First 1
+          Write-Host "Exe: $($exe.FullName)"
+          $p = Start-Process -FilePath $exe.FullName -PassThru
+          Start-Sleep -Seconds 20
+          if ($p.HasExited) { Write-Host "!!! KILEPETT, exit code: $($p.ExitCode)" }
+          else { Write-Host "=== FUT, OK ==="; Stop-Process -Id $p.Id -Force }
+          Write-Host "----- VstHost.log -----"
+          Get-Content (Join-Path $exe.DirectoryName "VstHost.log") -ErrorAction SilentlyContinue
