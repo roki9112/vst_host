@@ -174,4 +174,286 @@ void MainComponent::refreshPluginBox()
                                                                 : hu ("Válassz plugint…"));
 }
 
-void MainComponent::loadPlugin (const juce::PluginDescription& desc,
+void MainComponent::loadPlugin (const juce::PluginDescription& desc, std::function<void (bool)> onDone)
+{
+    closeEditor();
+    statusLabel.setText (hu ("Betöltés: ") + desc.name + "...", juce::dontSendNotification);
+
+    juce::Component::SafePointer<MainComponent> safeThis (this);
+    formatManager.createPluginInstanceAsync (desc, engine->getSampleRate(), engine->getBlockSize(),
+        [safeThis, desc, onDone] (std::unique_ptr<juce::AudioPluginInstance> instance, const juce::String& error)
+        {
+            if (safeThis == nullptr)
+                return;
+
+            auto& self = *safeThis;
+            if (instance == nullptr)
+            {
+                self.statusLabel.setText (hu ("Hiba: ") + error, juce::dontSendNotification);
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+                                                        hu ("Plugin betöltése sikertelen"), error);
+                if (onDone) onDone (false);
+                return;
+            }
+
+            // Hangszereknél alapból ne menjen be a bemenet
+            self.feedInputToggle.setToggleState (! desc.isInstrument, juce::sendNotificationSync);
+
+            self.engine->setPlugin (std::move (instance));
+            self.parameterPanel->pluginChanged();
+            self.pluginNameLabel.setText (desc.name + " (" + desc.pluginFormatName + ")", juce::dontSendNotification);
+            self.statusLabel.setText (hu ("Betöltve: ") + desc.name, juce::dontSendNotification);
+            if (onDone) onDone (true);
+            else        self.showEditor();
+        });
+}
+
+void MainComponent::unloadPlugin()
+{
+    closeEditor();
+    engine->setPlugin (nullptr);
+    parameterPanel->pluginChanged();
+    pluginNameLabel.setText (hu ("Nincs plugin betöltve"), juce::dontSendNotification);
+}
+
+void MainComponent::showEditor()
+{
+    if (pluginWindow != nullptr) { pluginWindow->toFront (true); return; }
+    if (auto* p = engine->getPlugin())
+    {
+        juce::Component::SafePointer<MainComponent> sp (this);
+        pluginWindow = std::make_unique<PluginWindow> (*p, [sp]
+        {
+            juce::MessageManager::callAsync ([sp]
+            {
+                if (sp != nullptr)
+                    sp->closeEditor();
+            });
+        });
+    }
+}
+
+void MainComponent::closeEditor()
+{
+    pluginWindow = nullptr; // az editor a plugin előtt törlődik
+}
+
+//==============================================================================
+std::unique_ptr<juce::XmlElement> MainComponent::createSessionXml()
+{
+    auto xml = std::make_unique<juce::XmlElement> ("VSTHOSTSESSION");
+    xml->setAttribute ("inputGainDb", inputGainSlider.getValue());
+    xml->setAttribute ("pluginGainDb", pluginGainSlider.getValue());
+    xml->setAttribute ("masterDb", masterSlider.getValue());
+    xml->setAttribute ("feedInput", feedInputToggle.getToggleState());
+    xml->setAttribute ("bypass", bypassToggle.getToggleState());
+
+    if (auto* p = engine->getPlugin())
+    {
+        xml->addChildElement (p->getPluginDescription().createXml().release());
+        juce::MemoryBlock state;
+        p->getStateInformation (state);
+        xml->createNewChildElement ("PLUGINSTATE")->addTextElement (state.toBase64Encoding());
+    }
+
+    xml->addChildElement (engine->midiLearn.toXml().release());
+    xml->addChildElement (engine->drumMapper.toXml().release());
+    return xml;
+}
+
+void MainComponent::restoreSession (const juce::XmlElement& xml)
+{
+    inputGainSlider.setValue (xml.getDoubleAttribute ("inputGainDb", 0.0), juce::sendNotificationSync);
+    pluginGainSlider.setValue (xml.getDoubleAttribute ("pluginGainDb", 0.0), juce::sendNotificationSync);
+    masterSlider.setValue (xml.getDoubleAttribute ("masterDb", 0.0), juce::sendNotificationSync);
+    bypassToggle.setToggleState (xml.getBoolAttribute ("bypass", false), juce::sendNotificationSync);
+
+    if (auto* d = xml.getChildByName ("DRUMMAP"))
+        engine->drumMapper.fromXml (*d);
+    drumPanel->refreshFromEngine();
+
+    juce::PluginDescription desc;
+    auto* descXml = xml.getChildByName ("PLUGIN");
+    if (descXml == nullptr || ! desc.loadFromXml (*descXml))
+    {
+        unloadPlugin();
+        return;
+    }
+
+    const auto stateB64 = xml.getChildElementAllSubText ("PLUGINSTATE", {});
+    const bool feedInput = xml.getBoolAttribute ("feedInput", true);
+    std::shared_ptr<juce::XmlElement> learnXml;
+    if (auto* l = xml.getChildByName ("MIDILEARN"))
+        learnXml = std::make_shared<juce::XmlElement> (*l);
+
+    juce::Component::SafePointer<MainComponent> safeThis (this);
+    loadPlugin (desc, [safeThis, stateB64, feedInput, learnXml] (bool ok)
+    {
+        if (! ok || safeThis == nullptr) return;
+        auto& self = *safeThis;
+
+        if (auto* p = self.engine->getPlugin())
+        {
+            juce::MemoryBlock mb;
+            if (stateB64.isNotEmpty() && mb.fromBase64Encoding (stateB64))
+                p->setStateInformation (mb.getData(), (int) mb.getSize());
+        }
+        self.feedInputToggle.setToggleState (feedInput, juce::sendNotificationSync);
+        if (learnXml != nullptr)
+            self.engine->midiLearn.fromXml (*learnXml);
+        self.parameterPanel->pluginChanged();
+    });
+}
+
+void MainComponent::saveSession()
+{
+    fileChooser = std::make_unique<juce::FileChooser> (hu ("Session mentése"),
+                                                       juce::File::getSpecialLocation (juce::File::userDocumentsDirectory),
+                                                       "*.vsthost");
+    fileChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+                                  | juce::FileBrowserComponent::warnAboutOverwriting,
+                              [this] (const juce::FileChooser& fc)
+                              {
+                                  auto f = fc.getResult();
+                                  if (f == juce::File()) return;
+                                  if (auto xml = createSessionXml())
+                                      xml->writeTo (f.withFileExtension ("vsthost"));
+                              });
+}
+
+void MainComponent::openSession()
+{
+    fileChooser = std::make_unique<juce::FileChooser> (hu ("Session megnyitása"),
+                                                       juce::File::getSpecialLocation (juce::File::userDocumentsDirectory),
+                                                       "*.vsthost");
+    fileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                              [this] (const juce::FileChooser& fc)
+                              {
+                                  if (auto xml = juce::parseXML (fc.getResult()))
+                                      if (xml->hasTagName ("VSTHOSTSESSION"))
+                                          restoreSession (*xml);
+                              });
+}
+
+//==============================================================================
+void MainComponent::changeListenerCallback (juce::ChangeBroadcaster* source)
+{
+    auto* settings = appProperties.getUserSettings();
+    if (source == &knownPlugins)
+    {
+        if (auto xml = knownPlugins.createXml())
+            settings->setValue ("pluginList", xml.get());
+        refreshPluginBox();
+    }
+    else if (source == &deviceManager)
+    {
+        if (auto xml = deviceManager.createStateXml())
+            settings->setValue ("audioDeviceState", xml.get());
+    }
+    settings->saveIfNeeded();
+}
+
+void MainComponent::timerCallback()
+{
+    inMeter  = juce::jmax (engine->inputPeak.load(),  inMeter  * 0.85f);
+    outMeter = juce::jmax (engine->outputPeak.load(), outMeter * 0.85f);
+    repaint (inMeterArea.getUnion (outMeterArea));
+
+    const auto c = engine->midiCounter.load();
+    if (c != lastMidiCount)
+    {
+        lastMidiCount = c;
+        midiFlashTime = juce::Time::getMillisecondCounterHiRes();
+        const int t = engine->lastMidiType, d1 = engine->lastMidiData1, d2 = engine->lastMidiData2, ch = engine->lastMidiChannel;
+        juce::String txt = "MIDI ch" + juce::String (ch) + ": ";
+        switch (t)
+        {
+            case 1:  txt << "Note On " << noteName (d1) << " vel " << d2; break;
+            case 2:  txt << "Note Off " << noteName (d1); break;
+            case 3:  txt << "CC " << d1 << " = " << d2; break;
+            case 4:  txt << "Pitch bend " << d1; break;
+            default: txt << "egyéb"; break;
+        }
+        midiActivityLabel.setText (txt, juce::dontSendNotification);
+    }
+    const bool recent = juce::Time::getMillisecondCounterHiRes() - midiFlashTime < 150.0;
+    midiActivityLabel.setColour (juce::Label::textColourId, recent ? juce::Colours::lightgreen : juce::Colours::grey);
+
+    if (auto* dev = deviceManager.getCurrentAudioDevice())
+    {
+        auto s = dev->getTypeName() + ": " + dev->getName() + "  |  "
+                 + juce::String (dev->getCurrentSampleRate(), 0) + " Hz, " + juce::String (dev->getCurrentBufferSizeSamples())
+                 + " minta, latency ~" + juce::String ((dev->getInputLatencyInSamples() + dev->getOutputLatencyInSamples())
+                                                      * 1000.0 / juce::jmax (1.0, dev->getCurrentSampleRate()), 1) + " ms";
+        if (! statusLabel.getText().startsWith (hu ("Betöltés")) && ! statusLabel.getText().startsWith ("Hiba"))
+            statusLabel.setText (s, juce::dontSendNotification);
+    }
+}
+
+void MainComponent::paint (juce::Graphics& g)
+{
+    g.fillAll (getLookAndFeel().findColour (juce::ResizableWindow::backgroundColourId));
+
+    auto drawMeter = [&g] (juce::Rectangle<int> r, float level, const juce::String& label)
+    {
+        g.setColour (juce::Colours::black);
+        g.fillRect (r);
+        const float db = juce::Decibels::gainToDecibels (level, -60.0f);
+        const float frac = juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 66.0f);
+        auto bar = r.toFloat().withWidth ((float) r.getWidth() * frac);
+        g.setColour (level >= 1.0f ? juce::Colours::red : (db > -6.0f ? juce::Colours::yellow : juce::Colours::limegreen));
+        g.fillRect (bar);
+        g.setColour (juce::Colours::white);
+        g.setFont (11.0f);
+        g.drawText (label, r.reduced (4, 0), juce::Justification::centredLeft);
+    };
+    drawMeter (inMeterArea, inMeter, "IN");
+    drawMeter (outMeterArea, outMeter, "OUT");
+}
+
+void MainComponent::resized()
+{
+    auto r = getLocalBounds().reduced (8);
+
+    auto top = r.removeFromTop (28);
+    pluginBox.setBounds (top.removeFromLeft (300));
+    top.removeFromLeft (6);
+    for (auto* b : { &loadButton, &unloadButton, &editorButton })
+    {
+        b->setBounds (top.removeFromLeft (95));
+        top.removeFromLeft (4);
+    }
+    openButton.setBounds (top.removeFromRight (140));
+    top.removeFromRight (4);
+    saveButton.setBounds (top.removeFromRight (130));
+
+    r.removeFromTop (6);
+    auto row2 = r.removeFromTop (24);
+    pluginNameLabel.setBounds (row2.removeFromLeft (360));
+    bypassToggle.setBounds (row2.removeFromLeft (90));
+    feedInputToggle.setBounds (row2.removeFromLeft (180));
+
+    r.removeFromTop (6);
+    auto mixer = r.removeFromTop (3 * 26 + 24);
+    auto meters = mixer.removeFromRight (220);
+    for (auto [s, l] : { std::pair { &inputGainSlider, &inputGainLabel },
+                         std::pair { &pluginGainSlider, &pluginGainLabel },
+                         std::pair { &masterSlider, &masterLabel } })
+    {
+        auto line = mixer.removeFromTop (26);
+        l->setBounds (line.removeFromLeft (170));
+        s->setBounds (line.reduced (0, 2));
+    }
+    midiActivityLabel.setBounds (mixer.removeFromTop (24));
+
+    meters.removeFromLeft (12);
+    inMeterArea = meters.removeFromTop (20);
+    meters.removeFromTop (6);
+    outMeterArea = meters.removeFromTop (20);
+
+    statusLabel.setBounds (r.removeFromBottom (22));
+    keyboard.setBounds (r.removeFromBottom (70));
+    keyboard.setKeyWidth ((float) keyboard.getWidth() / 43.0f); // 24..96 = 43 fehér billentyű
+    r.removeFromBottom (6);
+    tabs.setBounds (r);
+}
