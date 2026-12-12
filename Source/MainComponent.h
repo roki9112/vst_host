@@ -35,6 +35,7 @@ private:
     float inMeter = 0.0f, outMeter = 0.0f;
     juce::Rectangle<int> inMeterArea, outMeterArea;
     juce::uint32 lastMidiCount = 0;
+    std::array<juce::uint32, 3> lastMixerMidiCount {};
     double midiFlashTime = 0.0;
 
     juce::TabbedComponent tabs { juce::TabbedButtonBar::TabsAtTop };

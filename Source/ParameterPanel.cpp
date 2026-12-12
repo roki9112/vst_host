@@ -18,28 +18,42 @@ public:
         learn.onClick = [this]
         {
             auto& ml = owner.engine.midiLearn;
-            if (ml.getLearningParam() == paramIndex) ml.cancelLearning();
+            if (ml.getLearningTarget() == paramIndex) ml.cancelLearning();
             else                                     ml.startLearning (paramIndex);
         };
-        clear.onClick = [this] { owner.engine.midiLearn.removeMappingForParam (paramIndex); };
+        clear.onClick = [this] { owner.engine.midiLearn.removeMappingForTarget (paramIndex); };
     }
 
-    void update (int newParamIndex)
+    void update (int newTarget)
     {
-        paramIndex = newParamIndex;
-        auto* plugin = owner.engine.getPlugin();
-        auto* p = plugin != nullptr ? plugin->getParameters()[paramIndex] : nullptr;
-        if (p == nullptr) return;
+        paramIndex = newTarget;
+        auto& eng = owner.engine;
 
-        name.setText (juce::String (paramIndex) + ": " + p->getName (64), juce::dontSendNotification);
-        value.setText (p->getCurrentValueAsText(), juce::dontSendNotification);
+        if (MixerTarget::isMixer (paramIndex))
+        {
+            static const char* names[] = { "[Keverő] Bejövő hang (playback)", "[Keverő] Plugin hangerő", "[Keverő] Master" };
+            const std::atomic<float>* gains[] = { &eng.inputGain, &eng.pluginGain, &eng.masterGain };
+            const int i = MixerTarget::index (paramIndex);
+            name.setText (hu (names[i]), juce::dontSendNotification);
+            const float g = gains[i]->load();
+            value.setText (g <= 0.0f ? juce::String ("-inf dB") : juce::String (juce::Decibels::gainToDecibels (g), 1) + " dB",
+                           juce::dontSendNotification);
+        }
+        else
+        {
+            auto* plugin = eng.getPlugin();
+            auto* p = plugin != nullptr ? plugin->getParameters()[paramIndex] : nullptr;
+            if (p == nullptr) return;
+            name.setText (juce::String (paramIndex) + ": " + p->getName (64), juce::dontSendNotification);
+            value.setText (p->getCurrentValueAsText(), juce::dontSendNotification);
+        }
 
-        auto map = owner.engine.midiLearn.describeMappingForParam (paramIndex);
+        auto map = eng.midiLearn.describeMappingForTarget (paramIndex);
         mapping.setText (map, juce::dontSendNotification);
         clear.setEnabled (map.isNotEmpty());
 
-        const bool learning = owner.engine.midiLearn.getLearningParam() == paramIndex;
-        learn.setButtonText (learning ? hu ("Mozgasd a kontrollert…") : "Learn");
+        const bool learning = eng.midiLearn.getLearningTarget() == paramIndex;
+        learn.setButtonText (learning ? hu ("Mozgasd…") : "Learn");
         learn.setColour (juce::TextButton::buttonColourId,
                          learning ? juce::Colours::darkred : getLookAndFeel().findColour (juce::TextButton::buttonColourId));
     }
@@ -49,10 +63,10 @@ public:
         auto r = getLocalBounds().reduced (2, 1);
         clear.setBounds (r.removeFromRight (60));
         r.removeFromRight (4);
-        learn.setBounds (r.removeFromRight (150));
+        learn.setBounds (r.removeFromRight (120));
         r.removeFromRight (4);
-        mapping.setBounds (r.removeFromRight (130));
-        value.setBounds (r.removeFromRight (120));
+        mapping.setBounds (r.removeFromRight (150));
+        value.setBounds (r.removeFromRight (80));
         name.setBounds (r);
     }
 
@@ -68,8 +82,8 @@ ParameterPanel::ParameterPanel (HostEngine& e) : engine (e)
 {
     title.setText ("MIDI learn", juce::dontSendNotification);
     title.setFont (juce::FontOptions (18.0f, juce::Font::bold));
-    hint.setText (hu ("Learn: kattints, majd mozgasd a MIDI kontrollert. Érintéses tanulás: "
-                      "kattints, tekerd meg a gombot a plugin ablakában, majd a MIDI kontrollert."),
+    hint.setText (hu ("Learn: kattints, majd mozgasd a MIDI kontrollert / fédert (CC, NRPN, RPN, pitch bend, aftertouch). "
+                      "Érintéses tanulás: kattints, tekerd meg a gombot a plugin ablakában, majd a kontrollert."),
                   juce::dontSendNotification);
     hint.setColour (juce::Label::textColourId, juce::Colours::grey);
 
@@ -87,6 +101,14 @@ ParameterPanel::ParameterPanel (HostEngine& e) : engine (e)
     clearAllButton.onClick = [this] { engine.midiLearn.clearAll(); };
     passThroughToggle.onClick = [this] { engine.midiLearn.passThroughMapped = passThroughToggle.getToggleState(); };
 
+    monitorTitle.setText (hu ("MIDI monitor (bejövő üzenetek)"), juce::dontSendNotification);
+    monitor.setMultiLine (true);
+    monitor.setReadOnly (true);
+    monitor.setScrollbarsShown (true);
+    monitor.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 12.0f, juce::Font::plain));
+    addAndMakeVisible (monitorTitle);
+    addAndMakeVisible (monitor);
+
     list.setModel (this);
     list.setRowHeight (26);
 
@@ -95,6 +117,7 @@ ParameterPanel::ParameterPanel (HostEngine& e) : engine (e)
         addAndMakeVisible (c);
 
     engine.midiLearn.addChangeListener (this);
+    rebuildFilter();
     startTimerHz (10);
 }
 
@@ -121,9 +144,14 @@ void ParameterPanel::pluginChanged()
 void ParameterPanel::rebuildFilter()
 {
     visibleParams.clear();
+    auto f = filterBox.getText().trim();
+
+    for (int t : { MixerTarget::input, MixerTarget::plugin, MixerTarget::master })
+        if (f.isEmpty() || hu ("keverő hangerő bejövő plugin master playback").containsIgnoreCase (f))
+            visibleParams.add (t);
+
     if (auto* p = engine.getPlugin())
     {
-        auto f = filterBox.getText().trim();
         auto& params = p->getParameters();
         for (int i = 0; i < params.size(); ++i)
             if (f.isEmpty() || params[i]->getName (128).containsIgnoreCase (f))
@@ -160,6 +188,12 @@ void ParameterPanel::changeListenerCallback (juce::ChangeBroadcaster*)
 
 void ParameterPanel::timerCallback()
 {
+    // Rejtett fülön nincs munka (a MIDI monitor is leáll)
+    const bool showing = isShowing();
+    engine.monitorEnabled = showing;
+    if (! showing)
+        return;
+
     // Érintéses tanulás: a plugin GUI-n mozgatott paraméter learn módba kerül
     const int t = touchedParam.exchange (-1);
     if (touchLearnArmed && t >= 0)
@@ -171,8 +205,19 @@ void ParameterPanel::timerCallback()
 
         filterBox.clear();
         rebuildFilter();
-        list.scrollToEnsureRowIsOnscreen (t);
-        list.selectRow (t);
+        const int row = visibleParams.indexOf (t);
+        list.scrollToEnsureRowIsOnscreen (row);
+        list.selectRow (row);
+    }
+
+    // MIDI monitor
+    const auto mc = engine.monitorCounter.load();
+    if (mc != lastMonitorCount)
+    {
+        lastMonitorCount = mc;
+        auto lines = engine.getMidiMonitorLines();
+        monitor.setText (lines.joinIntoString ("\n"), false);
+        monitor.moveCaretToEnd();
     }
 
     // értékek frissítése a látható sorokban
@@ -190,7 +235,7 @@ void ParameterPanel::audioProcessorParameterChangeGestureBegin (juce::AudioProce
 void ParameterPanel::audioProcessorParameterChanged (juce::AudioProcessor* proc, int index, float)
 {
     // Néhány VST2 plugin nem küld gesture-t, ezért a változást is figyeljük
-    if (touchLearnArmed && touchedParam.load() < 0 && engine.midiLearn.getLearningParam() < 0)
+    if (touchLearnArmed && touchedParam.load() < 0 && engine.midiLearn.getLearningTarget() == MidiLearnManager::none)
         if (auto* p = proc->getParameters()[index])
             if (p->isAutomatable() && ! p->isMetaParameter())
                 touchedParam = index;
@@ -210,5 +255,9 @@ void ParameterPanel::resized()
     bar.removeFromLeft (8);
     passThroughToggle.setBounds (bar);
     r.removeFromTop (6);
+    auto right = r.removeFromRight (juce::jmin (380, r.getWidth() / 3));
+    r.removeFromRight (6);
+    monitorTitle.setBounds (right.removeFromTop (22));
+    monitor.setBounds (right);
     list.setBounds (r);
 }

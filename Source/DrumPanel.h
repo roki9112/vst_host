@@ -16,7 +16,8 @@ private:
     DrumMapper& dm;
 
     juce::Label title;
-    juce::ToggleButton enableToggle { hu ("Mapping bekapcsolva") };
+    juce::ToggleButton enableToggle { hu ("Mapping bekapcsolva") },
+                       lowLatencyToggle { hu ("Alacsony késleltetésű MIDI") };
     juce::Label inChLabel, outChLabel, curveLabel, minVelLabel, lastHitLabel;
     juce::ComboBox inChBox, outChBox;
     juce::Slider curveSlider, minVelSlider;
@@ -26,6 +27,7 @@ private:
     bool padLearnArmed = false;
     juce::uint32 lastSeenHit = 0;
     std::array<double, 128> hitTime {};
+    double lastFlashTime = 0.0;
 
     int getNumRows() override { return 128; }
     void paintListBoxItem (int row, juce::Graphics&, int w, int h, bool selected) override;

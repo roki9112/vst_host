@@ -43,7 +43,8 @@ target_sources(VstHost PRIVATE
     Source/HostEngine.cpp
     Source/MainComponent.cpp
     Source/ParameterPanel.cpp
-    Source/DrumPanel.cpp)
+    Source/DrumPanel.cpp
+    Source/WinPerformance.cpp)
 
 target_compile_definitions(VstHost PRIVATE
     JUCE_PLUGINHOST_VST=${ENABLE_VST2}   # VST2 hosting

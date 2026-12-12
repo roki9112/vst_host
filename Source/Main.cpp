@@ -1,5 +1,7 @@
 #include "MainComponent.h"
 
+void boostProcessPerformance(); // WinPerformance.cpp
+
 // Napló az exe mellé (VstHost.log), hogy látszódjon, hol áll meg / omlik össze.
 static std::unique_ptr<juce::FileLogger> gLogger;
 
@@ -31,6 +33,7 @@ public:
         juce::SystemStats::setApplicationCrashHandler (crashHandler);
 
         logLine ("Indulas: " + juce::SystemStats::getOperatingSystemName());
+        boostProcessPerformance();
         try
         {
             mainWindow = std::make_unique<MainWindow> (getApplicationName());

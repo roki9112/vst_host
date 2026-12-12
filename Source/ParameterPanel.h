@@ -27,8 +27,11 @@ private:
                      clearAllButton   { hu ("Összes törlése") };
     juce::ToggleButton passThroughToggle { hu ("Hozzárendelt CC a pluginnak is") };
     juce::ListBox list;
+    juce::Label monitorTitle;
+    juce::TextEditor monitor;
+    juce::uint32 lastMonitorCount = 0;
 
-    juce::Array<int> visibleParams;
+    juce::Array<int> visibleParams;   // >= 0: plugin paraméter, MixerTarget::*: keverő
     std::atomic<bool> touchLearnArmed { false };
     std::atomic<int>  touchedParam { -1 };
 

@@ -77,6 +77,9 @@ DrumPanel::DrumPanel (HostEngine& e) : engine (e), dm (e.drumMapper)
     minVelSlider.onValueChange = [this] { dm.minVelocity = (int) minVelSlider.getValue(); };
 
     enableToggle.onClick = [this] { dm.enabled = enableToggle.getToggleState(); };
+    lowLatencyToggle.setTooltip (hu ("Be: az ütés azonnal szól (kisebb késés, dobhoz ajánlott). "
+                                     "Ki: időbélyeg szerinti, egyenletes időzítés, de kb. egy buffernyi plusz késés."));
+    lowLatencyToggle.onClick = [this] { engine.lowLatencyMidi = lowLatencyToggle.getToggleState(); };
 
     padLearnButton.onClick = [this]
     {
@@ -95,7 +98,7 @@ DrumPanel::DrumPanel (HostEngine& e) : engine (e), dm (e.drumMapper)
 
     for (auto* c : std::initializer_list<juce::Component*> { &title, &enableToggle, &inChLabel, &outChLabel, &curveLabel,
                                                               &minVelLabel, &inChBox, &outChBox, &curveSlider, &minVelSlider,
-                                                              &padLearnButton, &resetButton, &lastHitLabel, &list })
+                                                              &padLearnButton, &resetButton, &lastHitLabel, &list, &lowLatencyToggle })
         addAndMakeVisible (c);
 
     refreshFromEngine();
@@ -105,6 +108,7 @@ DrumPanel::DrumPanel (HostEngine& e) : engine (e), dm (e.drumMapper)
 void DrumPanel::refreshFromEngine()
 {
     enableToggle.setToggleState (dm.enabled.load(), juce::dontSendNotification);
+    lowLatencyToggle.setToggleState (engine.lowLatencyMidi.load(), juce::dontSendNotification);
     inChBox.setSelectedId (dm.inputChannel.load() + 1, juce::dontSendNotification);
     outChBox.setSelectedId (dm.outputChannel.load() + 1, juce::dontSendNotification);
     curveSlider.setValue (dm.velocityCurve.load(), juce::dontSendNotification);
@@ -137,9 +141,14 @@ juce::Component* DrumPanel::refreshComponentForRow (int row, bool, juce::Compone
 
 void DrumPanel::timerCallback()
 {
+    if (! isShowing())
+        return; // rejtett fülön nincs újrarajzolás
+
+    const double now = juce::Time::getMillisecondCounterHiRes();
     const auto c = dm.hitCounter.load();
     if (c != lastSeenHit)
     {
+        lastFlashTime = now;
         lastSeenHit = c;
         const int n = dm.lastHitNote.load();
         if (n >= 0 && n < 128)
@@ -158,7 +167,10 @@ void DrumPanel::timerCallback()
             }
         }
     }
-    list.repaint();
+
+    // csak az ütésjelzés lecsengése alatt kell rajzolni
+    if (now - lastFlashTime < 450.0)
+        list.repaint();
 }
 
 void DrumPanel::resized()
@@ -173,6 +185,8 @@ void DrumPanel::resized()
     row1.removeFromLeft (12);
     outChLabel.setBounds (row1.removeFromLeft (120));
     outChBox.setBounds (row1.removeFromLeft (110));
+    row1.removeFromLeft (12);
+    lowLatencyToggle.setBounds (row1.removeFromLeft (220));
 
     r.removeFromTop (4);
     auto row2 = r.removeFromTop (28);

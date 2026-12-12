@@ -122,7 +122,7 @@ MainComponent::MainComponent()
     }
 
     setSize (1000, 760);
-    startTimerHz (30);
+    startTimerHz (25);
 }
 
 MainComponent::~MainComponent()
@@ -149,8 +149,10 @@ void MainComponent::setupGainSlider (juce::Slider& s, juce::Label& l, const juce
                                      std::atomic<float>& target, double defaultDb)
 {
     s.setSliderStyle (juce::Slider::LinearHorizontal);
-    s.setRange (-60.0, 12.0, 0.1);
-    s.setSkewFactorFromMidPoint (-12.0);
+    auto range = faderRange(); // ugyanaz a skála, mint a MIDI learnnél
+    range.interval = 0.1;
+    s.setNormalisableRange (range);
+    s.setNumDecimalPlacesToDisplay (1);
     s.setTextValueSuffix (" dB");
     s.setTextBoxStyle (juce::Slider::TextBoxRight, false, 80, 20);
     s.setDoubleClickReturnValue (true, defaultDb);
@@ -259,6 +261,7 @@ std::unique_ptr<juce::XmlElement> MainComponent::createSessionXml()
     xml->setAttribute ("masterDb", masterSlider.getValue());
     xml->setAttribute ("feedInput", feedInputToggle.getToggleState());
     xml->setAttribute ("bypass", bypassToggle.getToggleState());
+    xml->setAttribute ("lowLatencyMidi", engine->lowLatencyMidi.load());
 
     if (auto* p = engine->getPlugin())
     {
@@ -279,10 +282,16 @@ void MainComponent::restoreSession (const juce::XmlElement& xml)
     pluginGainSlider.setValue (xml.getDoubleAttribute ("pluginGainDb", 0.0), juce::sendNotificationSync);
     masterSlider.setValue (xml.getDoubleAttribute ("masterDb", 0.0), juce::sendNotificationSync);
     bypassToggle.setToggleState (xml.getBoolAttribute ("bypass", false), juce::sendNotificationSync);
+    engine->lowLatencyMidi = xml.getBoolAttribute ("lowLatencyMidi", true);
 
     if (auto* d = xml.getChildByName ("DRUMMAP"))
         engine->drumMapper.fromXml (*d);
     drumPanel->refreshFromEngine();
+
+    // A keverő hozzárendelései plugin nélkül is visszaállnak
+    if (auto* l = xml.getChildByName ("MIDILEARN"))
+        engine->midiLearn.fromXml (*l);
+    parameterPanel->pluginChanged();
 
     juce::PluginDescription desc;
     auto* descXml = xml.getChildByName ("PLUGIN");
@@ -367,9 +376,28 @@ void MainComponent::changeListenerCallback (juce::ChangeBroadcaster* source)
 
 void MainComponent::timerCallback()
 {
-    inMeter  = juce::jmax (engine->inputPeak.load(),  inMeter  * 0.85f);
-    outMeter = juce::jmax (engine->outputPeak.load(), outMeter * 0.85f);
-    repaint (inMeterArea.getUnion (outMeterArea));
+    const float newIn  = juce::jmax (engine->inputPeak.load(),  inMeter  * 0.85f);
+    const float newOut = juce::jmax (engine->outputPeak.load(), outMeter * 0.85f);
+    // csak akkor rajzol, ha látható a változás
+    if (std::abs (newIn - inMeter) > 0.001f || std::abs (newOut - outMeter) > 0.001f)
+    {
+        inMeter = newIn < 0.0005f ? 0.0f : newIn;
+        outMeter = newOut < 0.0005f ? 0.0f : newOut;
+        repaint (inMeterArea.getUnion (outMeterArea));
+    }
+
+    // MIDI-ről mozgatott hangerők -> csúszkák
+    juce::Slider* sliders[] = { &inputGainSlider, &pluginGainSlider, &masterSlider };
+    for (size_t i = 0; i < 3; ++i)
+    {
+        const auto mc = engine->mixerMidiCounter[i].load();
+        if (mc != lastMixerMidiCount[i])
+        {
+            lastMixerMidiCount[i] = mc;
+            if (! sliders[i]->isMouseButtonDown())
+                sliders[i]->setValue (engine->mixerDbFromMidi[i].load(), juce::dontSendNotification);
+        }
+    }
 
     const auto c = engine->midiCounter.load();
     if (c != lastMidiCount)
